@@ -1,12 +1,45 @@
-// ===== ESTADO INICIAL / ARMAZENAMENTO =====
+// ===== ESTADO INICIAL / ARMAZENAMENTO + SUPABASE =====
 const STORAGE_KEY = 'enxoval_gestao_v1';
 const AUTO_BACKUP_KEY = 'enxoval_gestao_auto_backup_v1';
+const UI_PREFS_KEY = 'enxoval_gestao_ui_v1';
+
+const SUPABASE_URL = 'https://avbsvrxihsvashncyvqk.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF2YnN2cnhpaHN2YXNobmN5dnFrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg1NDkwMzMsImV4cCI6MjExNDEyNTAzM30.3W2L58Gvquq8i1sCHd4Mnh10rPNOC-1NsjI6Pccxtd4';
+const SUPABASE_TABLE = 'enxoval_estados';
+const LOJA_ID = 'loja_principal';
 
 let arquivoBackupHandle = null;
 let carrinho = [];
+let ultimoAtualizadoEm = null;
+let syncEmAndamento = false;
+
+let uiPrefs = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(UI_PREFS_KEY)) || {};
+  } catch {
+    return {};
+  }
+})();
+
+let ocultarRecebidosNaTela = Boolean(uiPrefs.ocultarRecebidosNaTela);
+let mesSelecionadoBalanco = uiPrefs.mesSelecionadoBalanco || '';
+
+function mesAtualChave(dataIso = null) {
+  const base = dataIso ? new Date(`${dataIso}T12:00:00`) : new Date();
+  const ano = base.getFullYear();
+  const mes = String(base.getMonth() + 1).padStart(2, '0');
+  return `${ano}-${mes}`;
+}
 
 function estadoVazio() {
-  return { clientes: [], produtos: [], vendas: [] };
+  return {
+    clientes: [],
+    produtos: [],
+    vendas: [],
+    historicoMensal: [],
+    ultimoMesReferencia: mesAtualChave(),
+    ocultadosVendaIds: []
+  };
 }
 
 function normalizarEstado(raw) {
@@ -17,8 +50,22 @@ function normalizarEstado(raw) {
   return {
     clientes: raw.clientes,
     produtos: raw.produtos,
-    vendas: raw.vendas
+    vendas: raw.vendas,
+    historicoMensal: Array.isArray(raw.historicoMensal) ? raw.historicoMensal : [],
+    ultimoMesReferencia: typeof raw.ultimoMesReferencia === 'string' && raw.ultimoMesReferencia
+      ? raw.ultimoMesReferencia
+      : mesAtualChave(),
+    ocultadosVendaIds: Array.isArray(raw.ocultadosVendaIds) ? raw.ocultadosVendaIds : []
   };
+}
+
+function supabaseConfigurado() {
+  return (
+    typeof SUPABASE_URL === 'string' &&
+    SUPABASE_URL.startsWith('https://') &&
+    typeof SUPABASE_ANON_KEY === 'string' &&
+    SUPABASE_ANON_KEY.length > 30
+  );
 }
 
 function carregarEstadoComRecuperacao() {
@@ -28,6 +75,7 @@ function carregarEstadoComRecuperacao() {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY));
     principal = normalizarEstado(parsed?.dados ?? parsed);
+    if (parsed?.atualizadoEm) ultimoAtualizadoEm = parsed.atualizadoEm;
   } catch {
     principal = null;
   }
@@ -35,6 +83,9 @@ function carregarEstadoComRecuperacao() {
   try {
     const parsedBackup = JSON.parse(localStorage.getItem(AUTO_BACKUP_KEY));
     espelho = normalizarEstado(parsedBackup?.dados);
+    if (!ultimoAtualizadoEm && parsedBackup?.atualizadoEm) {
+      ultimoAtualizadoEm = parsedBackup.atualizadoEm;
+    }
   } catch {
     espelho = null;
   }
@@ -45,6 +96,17 @@ function carregarEstadoComRecuperacao() {
 }
 
 let dados = carregarEstadoComRecuperacao();
+
+function salvarPrefsUI() {
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({
+      ocultarRecebidosNaTela,
+      mesSelecionadoBalanco
+    }));
+  } catch {
+    // ignora falha de storage
+  }
+}
 
 function atualizarStatusBackup(texto, erro = false) {
   const el = document.getElementById('backup-status');
@@ -67,8 +129,151 @@ async function gravarBackupArquivoVinculado(payload) {
   }
 }
 
+async function enviarParaNuvem(payload) {
+  if (!supabaseConfigurado()) return false;
+
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE}?on_conflict=loja_id`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        Prefer: 'resolution=merge-duplicates,return=minimal'
+      },
+      body: JSON.stringify([
+        {
+          loja_id: LOJA_ID,
+          dados: payload.dados,
+          atualizado_em: payload.atualizadoEm
+        }
+      ])
+    }
+  );
+
+  if (!res.ok) {
+    const detalhe = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status} ${detalhe}`);
+  }
+  return true;
+}
+
+async function buscarDaNuvem() {
+  if (!supabaseConfigurado()) return null;
+
+  const url = `${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE}?loja_id=eq.${encodeURIComponent(LOJA_ID)}&select=dados,atualizado_em&limit=1`;
+  const res = await fetch(url, {
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`
+    }
+  });
+
+  if (!res.ok) {
+    const detalhe = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status} ${detalhe}`);
+  }
+
+  const rows = await res.json();
+  return rows?.[0] ?? null;
+}
+
+function aplicarViradaMensalSeNecessario(silencioso = false) {
+  const mesAtual = mesAtualChave();
+  const mesAnterior = dados.ultimoMesReferencia || mesAtual;
+  if (mesAnterior === mesAtual) return false;
+
+  const vendasDoMes = dados.vendas.filter(v => mesAtualChave(v.data) === mesAnterior);
+  const totalVendidoMes = vendasDoMes.reduce((acc, v) => acc + Number(v.total || 0), 0);
+  const totalRecebidoMes = vendasDoMes.reduce((acc, v) => acc + Number(v.pago || 0), 0);
+  const aReceberPreservado = dados.vendas
+    .filter(v => Number(v.pago || 0) < Number(v.total || 0))
+    .reduce((acc, v) => acc + (Number(v.total || 0) - Number(v.pago || 0)), 0);
+
+  const snapshot = {
+    mes: mesAnterior,
+    salvoEm: new Date().toISOString(),
+    totalVendido: totalVendidoMes,
+    totalRecebido: totalRecebidoMes,
+    aReceberPreservado,
+    quantidadeVendas: vendasDoMes.length,
+    custoMedioProdutos: dados.produtos.length
+      ? dados.produtos.reduce((acc, p) => acc + Number(p.custo || 0), 0) / dados.produtos.length
+      : 0,
+    vendasSnapshot: vendasDoMes,
+    clientesSnapshot: dados.clientes,
+    produtosSnapshot: dados.produtos.map(p => ({ ...p, foto: '' }))
+  };
+
+  const idxExistente = dados.historicoMensal.findIndex(h => h.mes === mesAnterior);
+  if (idxExistente >= 0) {
+    dados.historicoMensal[idxExistente] = snapshot;
+  } else {
+    dados.historicoMensal.unshift(snapshot);
+  }
+
+  dados.vendas = dados.vendas.filter(v => Number(v.pago || 0) < Number(v.total || 0));
+  dados.ocultadosVendaIds = [];
+  dados.ultimoMesReferencia = mesAtual;
+  mesSelecionadoBalanco = mesAtual;
+  salvarPrefsUI();
+
+  if (!silencioso) {
+    alert(`Novo mês detectado (${mesAtual}). O fechamento de ${mesAnterior} foi salvo no histórico e os valores a receber foram preservados.`);
+  }
+  return true;
+}
+
+async function sincronizarComNuvem(forcarEnvioSeVazio = false) {
+  if (!supabaseConfigurado() || syncEmAndamento) return;
+  syncEmAndamento = true;
+
+  try {
+    const remoto = await buscarDaNuvem();
+    const estadoRemoto = normalizarEstado(remoto?.dados);
+    const tempoRemoto = remoto?.atualizado_em ? Date.parse(remoto.atualizado_em) : 0;
+    const tempoLocal = ultimoAtualizadoEm ? Date.parse(ultimoAtualizadoEm) : 0;
+
+    if (estadoRemoto && (!tempoLocal || tempoRemoto > tempoLocal)) {
+      dados = estadoRemoto;
+      ultimoAtualizadoEm = remoto.atualizado_em;
+      const virou = aplicarViradaMensalSeNecessario(true);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ atualizadoEm: ultimoAtualizadoEm, dados }));
+      localStorage.setItem(AUTO_BACKUP_KEY, JSON.stringify({ versao: 1, atualizadoEm: ultimoAtualizadoEm, dados }));
+      renderizarTudo();
+      if (virou) salvar();
+
+      const hora = new Date(ultimoAtualizadoEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      atualizarStatusBackup(`Nuvem sincronizada (${hora})`);
+      return;
+    }
+
+    const temDadosLocais = dados.clientes.length > 0 || dados.produtos.length > 0 || dados.vendas.length > 0;
+    if (!remoto && (temDadosLocais || forcarEnvioSeVazio)) {
+      const agora = new Date().toISOString();
+      ultimoAtualizadoEm = agora;
+      await enviarParaNuvem({ atualizadoEm: agora, dados });
+      const hora = new Date(agora).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      atualizarStatusBackup(`Nuvem ativa (${hora})`);
+      return;
+    }
+
+    if (remoto) {
+      const hora = new Date(remoto.atualizado_em || Date.now()).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      atualizarStatusBackup(`Nuvem sincronizada (${hora})`);
+    }
+  } catch (err) {
+    console.warn('Falha ao sincronizar com Supabase:', err);
+    atualizarStatusBackup('Offline/Local (falha na nuvem)', true);
+  } finally {
+    syncEmAndamento = false;
+  }
+}
+
 function salvar() {
   const agora = new Date().toISOString();
+  ultimoAtualizadoEm = agora;
   const payload = {
     versao: 1,
     atualizadoEm: agora,
@@ -76,7 +281,7 @@ function salvar() {
   };
 
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(dados));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     localStorage.setItem(AUTO_BACKUP_KEY, JSON.stringify(payload));
   } catch {
     atualizarStatusBackup('Erro: limite de espaço local atingido', true);
@@ -86,15 +291,25 @@ function salvar() {
   }
 
   const horaFormatada = new Date(agora).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  atualizarStatusBackup(arquivoBackupHandle ? `Auto-backup PC ${horaFormatada}` : `Auto-backup ativo (${horaFormatada})`);
+  atualizarStatusBackup(
+    arquivoBackupHandle
+      ? `Auto-backup PC ${horaFormatada}`
+      : `Salvando na nuvem (${horaFormatada})...`
+  );
 
   void gravarBackupArquivoVinculado(payload);
-  renderizarTudo();
-}
 
-// Garante espelho inicial mesmo antes da primeira edição
-if (!localStorage.getItem(AUTO_BACKUP_KEY)) {
-  salvar();
+  enviarParaNuvem(payload)
+    .then(() => {
+      const horaOk = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      atualizarStatusBackup(arquivoBackupHandle ? `PC + Nuvem ${horaOk}` : `Nuvem sincronizada (${horaOk})`);
+    })
+    .catch(err => {
+      console.warn('Erro ao salvar na nuvem:', err);
+      atualizarStatusBackup(`Salvo local (nuvem pendente ${horaFormatada})`, true);
+    });
+
+  renderizarTudo();
 }
 
 function formatarMoeda(valor) {
@@ -200,7 +415,7 @@ function excluirProduto(id) {
   salvar();
 }
 
-// ===== CARRINHO E REGISTRO DE VENDAS (VÁRIOS PRODUTOS) =====
+// ===== CARRINHO E REGISTRO DE VENDAS =====
 function renderizarCarrinho() {
   const tbody = document.getElementById('tabela-carrinho');
   let totalGeral = 0;
@@ -329,6 +544,63 @@ function receberPagamento(clienteId) {
 // ===== FILTRO RANKING PRODUTOS =====
 document.getElementById('filtro-ranking').addEventListener('change', renderizarProdutos);
 
+// ===== CONTROLES DE BALANÇO MENSAL / OCULTAR RECEBIDOS =====
+document.getElementById('btn-toggle-recebidos-tela')?.addEventListener('click', () => {
+  ocultarRecebidosNaTela = !ocultarRecebidosNaTela;
+  if (ocultarRecebidosNaTela) {
+    const idsQuitados = dados.vendas
+      .filter(v => Number(v.pago || 0) >= Number(v.total || 0))
+      .map(v => v.id);
+    dados.ocultadosVendaIds = Array.from(new Set([...(dados.ocultadosVendaIds || []), ...idsQuitados]));
+  }
+  salvarPrefsUI();
+  salvar();
+});
+
+document.getElementById('filtro-mes-balanco')?.addEventListener('change', e => {
+  mesSelecionadoBalanco = e.target.value;
+  salvarPrefsUI();
+  renderizarDashboard();
+});
+
+document.getElementById('btn-fechar-mes-agora')?.addEventListener('click', () => {
+  const mesAlvo = mesSelecionadoBalanco || mesAtualChave();
+  if (!confirm(`Salvar fechamento de ${mesAlvo} no histórico e zerar os contadores desse mês (mantendo valores a receber)?`)) return;
+
+  const vendasDoMes = dados.vendas.filter(v => mesAtualChave(v.data) === mesAlvo);
+  const totalVendidoMes = vendasDoMes.reduce((acc, v) => acc + Number(v.total || 0), 0);
+  const totalRecebidoMes = vendasDoMes.reduce((acc, v) => acc + Number(v.pago || 0), 0);
+  const aReceberPreservado = dados.vendas
+    .filter(v => Number(v.pago || 0) < Number(v.total || 0))
+    .reduce((acc, v) => acc + (Number(v.total || 0) - Number(v.pago || 0)), 0);
+
+  const snapshot = {
+    mes: mesAlvo,
+    salvoEm: new Date().toISOString(),
+    totalVendido: totalVendidoMes,
+    totalRecebido: totalRecebidoMes,
+    aReceberPreservado,
+    quantidadeVendas: vendasDoMes.length,
+    custoMedioProdutos: dados.produtos.length
+      ? dados.produtos.reduce((acc, p) => acc + Number(p.custo || 0), 0) / dados.produtos.length
+      : 0,
+    vendasSnapshot: vendasDoMes,
+    clientesSnapshot: dados.clientes,
+    produtosSnapshot: dados.produtos.map(p => ({ ...p, foto: '' }))
+  };
+
+  const idx = dados.historicoMensal.findIndex(h => h.mes === mesAlvo);
+  if (idx >= 0) dados.historicoMensal[idx] = snapshot;
+  else dados.historicoMensal.unshift(snapshot);
+
+  dados.vendas = dados.vendas.filter(
+    v => mesAtualChave(v.data) !== mesAlvo || Number(v.pago || 0) < Number(v.total || 0)
+  );
+  dados.ocultadosVendaIds = [];
+  salvar();
+  alert(`Fechamento de ${mesAlvo} salvo no histórico.`);
+});
+
 // ===== AUTO-BACKUP EM ARQUIVO (DESKTOP) + RESTAURAR =====
 document.getElementById('btn-vincular-arquivo').addEventListener('click', async () => {
   if (!window.showSaveFilePicker) {
@@ -375,15 +647,52 @@ document.getElementById('input-importar').addEventListener('change', e => {
 
 // ===== RENDERIZAÇÃO =====
 function renderizarDashboard() {
-  const totalVendido = dados.vendas.reduce((acc, v) => acc + v.total, 0);
-  const totalRecebido = dados.vendas.reduce((acc, v) => acc + v.pago, 0);
-  const totalPendente = totalVendido - totalRecebido;
+  const mesesDisponiveis = Array.from(new Set([
+    mesAtualChave(),
+    ...dados.vendas.map(v => mesAtualChave(v.data)),
+    ...dados.historicoMensal.map(h => h.mes)
+  ])).sort().reverse();
+
+  const selectMes = document.getElementById('filtro-mes-balanco');
+  if (selectMes) {
+    if (!mesSelecionadoBalanco || !mesesDisponiveis.includes(mesSelecionadoBalanco)) {
+      mesSelecionadoBalanco = mesesDisponiveis[0] || mesAtualChave();
+    }
+    selectMes.innerHTML = mesesDisponiveis
+      .map(m => `<option value="${m}" ${m === mesSelecionadoBalanco ? 'selected' : ''}>${m}</option>`)
+      .join('');
+  }
+
+  const btnToggle = document.getElementById('btn-toggle-recebidos-tela');
+  if (btnToggle) {
+    btnToggle.textContent = ocultarRecebidosNaTela
+      ? 'Exibir já recebidos na tela'
+      : 'Ocultar já recebidos da tela';
+  }
+
+  const vendasDoMes = dados.vendas.filter(v => mesAtualChave(v.data) === mesSelecionadoBalanco);
+  const snapshotMes = dados.historicoMensal.find(h => h.mes === mesSelecionadoBalanco);
+
+  const totalVendido = vendasDoMes.length > 0 || !snapshotMes
+    ? vendasDoMes.reduce((acc, v) => acc + Number(v.total || 0), 0)
+    : Number(snapshotMes.totalVendido || 0);
+
+  const totalRecebidoBruto = vendasDoMes.length > 0 || !snapshotMes
+    ? vendasDoMes.reduce((acc, v) => acc + Number(v.pago || 0), 0)
+    : Number(snapshotMes.totalRecebido || 0);
+
+  const totalRecebidoTela = ocultarRecebidosNaTela ? 0 : totalRecebidoBruto;
+
+  const totalPendente = dados.vendas
+    .filter(v => Number(v.pago || 0) < Number(v.total || 0))
+    .reduce((acc, v) => acc + (Number(v.total || 0) - Number(v.pago || 0)), 0);
+
   const custoMedio = dados.produtos.length
-    ? dados.produtos.reduce((acc, p) => acc + p.custo, 0) / dados.produtos.length
+    ? dados.produtos.reduce((acc, p) => acc + Number(p.custo || 0), 0) / dados.produtos.length
     : 0;
 
   document.getElementById('stat-vendido').textContent = formatarMoeda(totalVendido);
-  document.getElementById('stat-recebido').textContent = formatarMoeda(totalRecebido);
+  document.getElementById('stat-recebido').textContent = formatarMoeda(totalRecebidoTela);
   document.getElementById('stat-pendente').textContent = formatarMoeda(totalPendente);
   document.getElementById('stat-custo-medio').textContent = formatarMoeda(custoMedio);
 
@@ -416,25 +725,49 @@ function renderizarDashboard() {
     }).join('');
   }
 
+  const ocultadosSet = new Set(dados.ocultadosVendaIds || []);
+  const vendasVisiveis = dados.vendas
+    .filter(v => mesAtualChave(v.data) === mesSelecionadoBalanco)
+    .filter(v => {
+      if (!ocultarRecebidosNaTela) return true;
+      const quitado = Number(v.pago || 0) >= Number(v.total || 0);
+      return !quitado && !ocultadosSet.has(v.id);
+    });
+
   const tbody = document.getElementById('tabela-ultimas-vendas');
-  tbody.innerHTML = dados.vendas.slice(0, 15).map(v => {
+  tbody.innerHTML = vendasVisiveis.slice(0, 15).map(v => {
     const cli = dados.clientes.find(c => c.id === v.clienteId)?.nome || 'Removido';
     const resumoProdutos = obterItensVenda(v).map(item => {
       const prod = dados.produtos.find(p => p.id === item.produtoId)?.nome || 'Removido';
       return `${item.qtd}x ${prod}`;
     }).join(', ');
     const quitado = v.pago >= v.total;
+    const pagoExibido = ocultarRecebidosNaTela && quitado ? 0 : v.pago;
     return `
       <tr>
         <td>${formatarData(v.data)}</td>
         <td>${cli}</td>
         <td>${resumoProdutos}</td>
         <td>${formatarMoeda(v.total)}</td>
-        <td>${formatarMoeda(v.pago)}</td>
+        <td>${formatarMoeda(pagoExibido)}</td>
         <td><span class="badge ${quitado ? 'pago' : 'pendente'}">${quitado ? 'Pago' : 'Fiado'}</span></td>
       </tr>
     `;
-  }).join('') || `<tr><td colspan="6" style="color:var(--text-muted)">Nenhuma venda registrada ainda.</td></tr>`;
+  }).join('') || `<tr><td colspan="6" style="color:var(--text-muted)">Nenhuma venda visível para este filtro.</td></tr>`;
+
+  const tbodyHist = document.getElementById('tabela-historico-mensal');
+  if (tbodyHist) {
+    tbodyHist.innerHTML = dados.historicoMensal.map(h => `
+      <tr>
+        <td><strong>${h.mes}</strong></td>
+        <td>${formatarMoeda(h.totalVendido)}</td>
+        <td>${formatarMoeda(h.totalRecebido)}</td>
+        <td style="color:var(--warning)">${formatarMoeda(h.aReceberPreservado)}</td>
+        <td>${h.quantidadeVendas}</td>
+        <td>${h.salvoEm ? new Date(h.salvoEm).toLocaleString('pt-BR') : '-'}</td>
+      </tr>
+    `).join('') || `<tr><td colspan="6" style="color:var(--text-muted)">Nenhum fechamento mensal salvo ainda.</td></tr>`;
+  }
 }
 
 function renderizarClientes() {
@@ -511,4 +844,19 @@ function renderizarTudo() {
   renderizarCarrinho();
 }
 
+const virouNaAbertura = aplicarViradaMensalSeNecessario(false);
 renderizarTudo();
+if (virouNaAbertura || !localStorage.getItem(AUTO_BACKUP_KEY)) {
+  salvar();
+}
+void sincronizarComNuvem(true);
+
+window.addEventListener('focus', () => {
+  void sincronizarComNuvem(false);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    void sincronizarComNuvem(false);
+  }
+});
