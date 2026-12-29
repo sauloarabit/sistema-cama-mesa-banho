@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Controle de Vendas — Cama, Mesa e Banho</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Menu Lateral (PC) / Inferior (Celular) -->
+    <nav class="sidebar">
+      <div class="brand">
+        <h2>EnxovalGestão</h2>
+        <span>Cama, Mesa e Banho</span>
+      </div>
+      <ul class="nav-links">
+        <li><button class="nav-btn active" data-tab="dashboard">📊 Painel</button></li>
+        <li><button class="nav-btn" data-tab="vendas">🛒 Nova Venda</button></li>
+        <li><button class="nav-btn" data-tab="clientes">👥 Clientes / Fiado</button></li>
+        <li><button class="nav-btn" data-tab="produtos">🛏️ Produtos</button></li>
+      </ul>
+      <div class="backup-area">
+        <div class="backup-status" id="backup-status">Auto-backup: ativo</div>
+        <button id="btn-vincular-arquivo" class="btn-secondary small" type="button">📁 Vincular Arquivo (PC)</button>
+        <label for="input-importar" class="btn-secondary small" style="text-align:center; cursor:pointer;">⬆ Restaurar</label>
+        <input type="file" id="input-importar" accept=".json" hidden>
+      </div>
+    </nav>
+
+    <!-- Conteúdo Principal -->
+    <main class="main-content">
+      <!-- ABA 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-content active">
+        <header class="page-header">
+          <h1>Painel Geral</h1>
+          <p>Resumo financeiro e lembretes de cobrança</p>
+        </header>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="card-label">Total Vendido</span>
+            <strong class="card-value" id="stat-vendido">R$ 0,00</strong>
+          </div>
+          <div class="card success">
+            <span class="card-label">Já Recebido</span>
+            <strong class="card-value" id="stat-recebido">R$ 0,00</strong>
+          </div>
+          <div class="card warning">
+            <span class="card-label">Falta Receber (Fiado)</span>
+            <strong class="card-value" id="stat-pendente">R$ 0,00</strong>
+          </div>
+          <div class="card info">
+            <span class="card-label">Custo Médio / Produto</span>
+            <strong class="card-value" id="stat-custo-medio">R$ 0,00</strong>
+          </div>
+        </div>
+
+        <div class="panel-box">
+          <h3>🔔 Lembretes de Cobrança (Hoje ou Atrasados)</h3>
+          <div id="lista-alertas" class="list-container"></div>
+        </div>
+
+        <div class="panel-box">
+          <h3>📋 Últimas Vendas Realizadas</h3>
+          <div class="table-responsive">
+            <table>
+              <thead>
+                <tr>
+                  <th>Data</th>
+                  <th>Cliente</th>
+                  <th>Produtos</th>
+                  <th>Total</th>
+                  <th>Pago</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-ultimas-vendas"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 2: NOVA VENDA (VÁRIOS PRODUTOS) -->
+      <section id="tab-vendas" class="tab-content">
+        <header class="page-header">
+          <h1>Registrar Nova Venda</h1>
+          <p>Escolha o cliente e adicione um ou vários produtos na mesma venda</p>
+        </header>
+
+        <form id="form-venda" class="panel-box">
+          <div class="form-grid" style="margin-bottom: 18px;">
+            <div class="form-group full-width">
+              <label for="venda-cliente">Cliente *</label>
+              <select id="venda-cliente" required></select>
+            </div>
+
+            <div class="form-group">
+              <label for="venda-produto">Produto</label>
+              <select id="venda-produto"></select>
+            </div>
+            <div class="form-group">
+              <label for="venda-qtd">Quantidade</label>
+              <input type="number" id="venda-qtd" min="1" value="1">
+            </div>
+            <div class="form-group" style="justify-content: flex-end;">
+              <button type="button" id="btn-add-item" class="btn-secondary" style="height: 43px;">+ Adicionar Produto</button>
+            </div>
+          </div>
+
+          <div class="cart-box">
+            <h3 style="margin-bottom: 10px;">Itens desta Venda</h3>
+            <div class="table-responsive">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Produto</th>
+                    <th>Qtd.</th>
+                    <th>Preço Unid.</th>
+                    <th>Subtotal</th>
+                    <th>Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="tabela-carrinho"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="form-grid" style="margin-top: 18px;">
+            <div class="form-group">
+              <label for="venda-pago">Valor Já Pago (R$) *</label>
+              <input type="number" id="venda-pago" step="0.01" min="0" value="0" required>
+            </div>
+            <div class="form-group">
+              <label for="venda-data-combinada">Data Combinada p/ Pagamento (se fiado)</label>
+              <input type="date" id="venda-data-combinada">
+            </div>
+            <div class="form-group total-preview">
+              <span>Total da Venda:</span>
+              <strong id="venda-total-preview">R$ 0,00</strong>
+            </div>
+            <div class="form-group full-width">
+              <button type="submit" class="btn-primary">Finalizar e Salvar Venda</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- ABA 3: CLIENTES & DÍVIDAS -->
+      <section id="tab-clientes" class="tab-content">
+        <header class="page-header">
+          <h1>Clientes e Dívidas</h1>
+          <p>Cadastro simples e controle de quem ainda deve</p>
+        </header>
+
+        <form id="form-cliente" class="panel-box form-grid">
+          <div class="form-group">
+            <label for="cliente-nome">Nome do Cliente *</label>
+            <input type="text" id="cliente-nome" placeholder="Ex: Maria Souza" required>
+          </div>
+          <div class="form-group">
+            <label for="cliente-telefone">WhatsApp (com DDD) *</label>
+            <input type="tel" id="cliente-telefone" placeholder="Ex: 75999998888" required>
+          </div>
+          <div class="form-group full-width">
+            <button type="submit" class="btn-primary">Cadastrar Cliente</button>
+          </div>
+        </form>
+
+        <div class="panel-box">
+          <h3>Carteira de Clientes</h3>
+          <div class="table-responsive">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cliente</th>
+                  <th>WhatsApp</th>
+                  <th>Dívida Atual</th>
+                  <th>Próximo Vencimento</th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-clientes"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 4: PRODUTOS -->
+      <section id="tab-produtos" class="tab-content">
+        <header class="page-header">
+          <h1>Produtos e Ranking</h1>
+          <p>Cadastre custo e venda e veja o que mais sai</p>
+        </header>
+
+        <form id="form-produto" class="panel-box form-grid">
+          <div class="form-group">
+            <label for="produto-nome">Nome do Produto *</label>
+            <input type="text" id="produto-nome" placeholder="Ex: Jogo de Lençol Queen 400 fios" required>
+          </div>
+          <div class="form-group">
+            <label for="produto-custo">Preço de Custo (R$) *</label>
+            <input type="number" id="produto-custo" step="0.01" min="0" placeholder="0,00" required>
+          </div>
+          <div class="form-group">
+            <label for="produto-venda">Preço de Venda (R$) *</label>
+            <input type="number" id="produto-venda" step="0.01" min="0" placeholder="0,00" required>
+          </div>
+          <div class="form-group">
+            <label for="produto-foto">Foto do Produto (opcional)</label>
+            <input type="file" id="produto-foto" accept="image/*" capture="environment">
+          </div>
+          <div class="form-group full-width">
+            <button type="submit" class="btn-primary">Cadastrar Produto</button>
+          </div>
+        </form>
+
+        <div class="panel-box">
+          <div class="box-header-flex">
+            <h3>Lista de Produtos</h3>
+            <select id="filtro-ranking" class="select-small">
+              <option value="mais">Mais Vendidos Primeiro</option>
+              <option value="menos">Menos Vendidos Primeiro</option>
+            </select>
+          </div>
+          <div class="table-responsive">
+            <table>
+              <thead>
+                <tr>
+                  <th>Foto</th>
+                  <th>Produto</th>
+                  <th>Custo</th>
+                  <th>Venda</th>
+                  <th>Lucro / Unid.</th>
+                  <th>Qtd. Vendida</th>
+                  <th>Ação</th>
+                </tr>
+              </thead>
+              <tbody id="tabela-produtos"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
